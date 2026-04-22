@@ -8,15 +8,18 @@
     input,select,button {width:100%; padding:10px; margin:8px 0; border-radius:8px; border:none;}
     button {background:#22c55e; cursor:pointer; font-weight:bold;}
     canvas {background:#fff; margin-top:20px; border-radius:10px;}
+    .results {margin-top:15px; background:#020617; padding:10px; border-radius:10px;}
   </style></head>
 <body><div class="box">
 <h2>🔥 Profit Calculator</h2><input type="number" id="capital" placeholder="Capital ($)">
 <input type="number" id="daily" placeholder="Daily %"><select id="days">
 <option value="7">Week</option>
 <option value="30">Month</option>
+<option value="1">Day</option>
 <option value="custom">Custom</option>
 </select><input type="number" id="customDays" placeholder="Days" style="display:none;"><button onclick="calculate()">Calculate</button> <button onclick="downloadCSV()">CSV</button> <button onclick="downloadPDF()">PDF</button>
 
+<div class="results" id="summary"></div>
 </div><canvas id="chart" width="400" height="200"></canvas>
 
 <script>
@@ -44,14 +47,29 @@ resultsNormal=[];
 let valC=capital;
 
 for(let i=1;i<=days;i++){
-// compound
 valC += valC*daily;
-resultsCompound.push((valC-1).toFixed(2));
+resultsCompound.push(valC.toFixed(2));
 
-// normal
 let normal = capital + (capital*daily*i);
-resultsNormal.push((normal-1).toFixed(2));
+resultsNormal.push(normal.toFixed(2));
 }
+
+// summaries
+let dailyProfit = capital * daily;
+let weeklyProfit = dailyProfit * 7;
+let monthlyProfit = dailyProfit * 30;
+
+let finalC = parseFloat(resultsCompound[resultsCompound.length-1]) - 1;
+let finalN = parseFloat(resultsNormal[resultsNormal.length-1]) - 1;
+
+document.getElementById('summary').innerHTML = `
+Daily Profit: $${dailyProfit.toFixed(2)}<br>
+Weekly Profit: $${weeklyProfit.toFixed(2)}<br>
+Monthly Profit: $${monthlyProfit.toFixed(2)}<br>
+<br>
+Final (Compound - Fee): $${finalC.toFixed(2)}<br>
+Final (Normal - Fee): $${finalN.toFixed(2)}
+`;
 
 drawChart(days);
 }
@@ -65,15 +83,15 @@ chart=new Chart(ctx,{
  data:{
   labels:Array.from({length:days},(_,i)=>i+1),
   datasets:[
-    {label:'Compound',data:resultsCompound,borderWidth:2},
-    {label:'Normal',data:resultsNormal,borderWidth:2}
+    {label:'Compound ($)',data:resultsCompound,borderWidth:2},
+    {label:'Normal ($)',data:resultsNormal,borderWidth:2}
   ]
  }
 });
 }
 
 function downloadCSV(){
-let csv="Day,Compound,Normal\n";
+let csv="Day,Compound($),Normal($)\n";
 resultsCompound.forEach((val,i)=>{
  csv+=`${i+1},${val},${resultsNormal[i]}\n`;
 });
@@ -95,12 +113,11 @@ resultsCompound.forEach((val,i)=>{
  doc.text(text,10,20+(i*5));
 });
 
-// withdrawal fee
 let lastC=parseFloat(resultsCompound[resultsCompound.length-1])-1;
 let lastN=parseFloat(resultsNormal[resultsNormal.length-1])-1;
 
-doc.text(`Final After Fee (Compound): ${lastC}$`,10,280);
-doc.text(`Final After Fee (Normal): ${lastN}$`,10,290);
+doc.text(`Final After Fee (Compound): $${lastC.toFixed(2)}`,10,280);
+doc.text(`Final After Fee (Normal): $${lastN.toFixed(2)}`,10,290);
 
 doc.save("profits.pdf");
 }

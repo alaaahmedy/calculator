@@ -5,58 +5,150 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Check that the signing secrets are set
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Repository secret KEYSTORE_BASE64 is missing or empty."
+            exit 1
+          fi
+          if [ -z "${SIGNING_PASSWORD:-}" ]; then
+            echo "::error::Repository secret SIGNING_PASSWORD is missing or empty."
+            exit 1
+          fi
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Android SDK pieces Bubblewrap needs
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Android command-line tools and SDK packages
         run: |
-          sudo ln -sfn "$ANDROID_HOME/cmdline-tools/latest" "$ANDROID_HOME/tools" || true
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "build-tools;36.1.0" "platforms;android-36" > /dev/null
+          set -euo pipefail
+          SDK="$HOME/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q -o "$RUNNER_TEMP/cmdline-tools.zip" -d "$SDK/cmdline-tools"
+          rm -rf "$SDK/cmdline-tools/latest"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+
+          # `yes` ends with SIGPIPE once sdkmanager stops reading; that is not a failure.
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          sdkmanager --install "platform-tools" "platforms;android-36" "build-tools;36.1.0" "build-tools;35.0.0" > /dev/null
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+          # Bubblewrap looks for sdkmanager under $ANDROID_HOME/tools/bin first.
+          ln -sfn "$SDK/cmdline-tools/latest" "$SDK/tools"
+
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
 
       - name: Install Bubblewrap
-        run: npm install -g @bubblewrap/cli
+        run: npm install --global @bubblewrap/cli@1.28.0
 
-      - name: Point Bubblewrap at the SDK and JDK
-        run: bubblewrap updateConfig --jdkPath "$JAVA_HOME" --androidSdkPath "$ANDROID_HOME"
+      - name: Configure Bubblewrap without prompts
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.bubblewrap"
+          printf '{"jdkPath":"%s","androidSdkPath":"%s"}' "$JAVA_HOME" "$ANDROID_HOME" > "$HOME/.bubblewrap/config.json"
+          cat "$HOME/.bubblewrap/config.json"
+          echo
+          bubblewrap doctor || true
 
       - name: Restore the signing keystore from secrets
-        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/avs.keystore"
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/avs.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KS"
+          if [ ! -s "$KS" ]; then
+            echo "::error::KEYSTORE_BASE64 did not decode to a file."
+            exit 1
+          fi
+          KEYTOOL_OUT="$(keytool -list -keystore "$KS" -storepass "$SIGNING_PASSWORD")"
+          case "$KEYTOOL_OUT" in
+            *avs*) echo "Keystore OK, alias avs found." ;;
+            *) echo "::error::The keystore does not open with SIGNING_PASSWORD, or the alias 'avs' is missing."; exit 1 ;;
+          esac
 
-      - name: Generate the Android project
+      - name: Generate the Android project from the PWA
         run: bubblewrap update --skipVersionUpgrade
 
-      - name: Stamp the version name
+      - name: Stamp the version name and code
         run: |
-          V=$(python3 -c "import json;print(json.load(open('twa-manifest.json'))['appVersionName'])")
-          sed -i "s/versionName \"\"/versionName \"$V\"/" app/build.gradle
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import re
+
+          manifest = json.load(open('twa-manifest.json'))
+          name = manifest['appVersionName']
+          code = str(manifest['appVersionCode'])
+
+          path = 'app/build.gradle'
+          text = open(path).read()
+          text = re.sub(r'(?m)^(\s*versionName\s+)".*?"', lambda m: m.group(1) + '"%s"' % name, text)
+          text = re.sub(r'(?m)^(\s*versionCode\s+)\d*', lambda m: m.group(1) + code, text)
+          open(path, 'w').write(text)
+          PY
+          sed -n '/versionName/p;/versionCode/p' app/build.gradle
 
       - name: Build and sign the APK
         env:
           BUBBLEWRAP_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           BUBBLEWRAP_KEY_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: bubblewrap build --skipPwaValidation --signingKeyPath "$RUNNER_TEMP/avs.keystore" --signingKeyAlias avs
+        run: |
+          set -euo pipefail
+          bubblewrap build --skipPwaValidation \
+            --signingKeyPath "$RUNNER_TEMP/avs.keystore" \
+            --signingKeyAlias avs
 
-      - name: Collect the APK
-        run: cp app-release-signed.apk avs-calc.apk
+      - name: Verify the signature and collect the APK
+        run: |
+          set -euo pipefail
+          cp app-release-signed.apk avs-calc.apk
+          "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs avs-calc.apk | sed -n '1,6p'
+          ls -lh avs-calc.apk
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload the APK as a workflow artifact
+        uses: actions/upload-artifact@v4
         with:
           name: avs-calc-apk
           path: avs-calc.apk
 
       - name: Publish a Release with the APK
-        if: github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}

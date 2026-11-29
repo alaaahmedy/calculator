@@ -1,0 +1,34 @@
+{
+  "packageId": "com.alhushub.calc",
+  "host": "alhushub.com",
+  "name": "حاسبة AVS",
+  "launcherName": "حاسبة AVS",
+  "display": "standalone",
+  "themeColor": "#0e7c86",
+  "navigationColor": "#0f161c",
+  "navigationColorDark": "#0f161c",
+  "backgroundColor": "#0f161c",
+  "enableNotifications": true,
+  "startUrl": "/calc/",
+  "iconUrl": "https://alhushub.com/calc/icons/icon-512.png",
+  "maskableIconUrl": "https://alhushub.com/calc/icons/icon-maskable-512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "placeholder-set-by-workflow",
+    "alias": "avs"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://alhushub.com/calc/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "fullScopeUrl": "https://alhushub.com/calc/",
+  "minSdkVersion": 24
+}
